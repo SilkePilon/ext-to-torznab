@@ -60,7 +60,13 @@ from lxml.etree import ParserError
 from lxml.html import HtmlElement
 
 from .categories import EXT_TO_CAT_MAP, cat_id_matches, torznab_cat_to_site_cat
-from .release_match import normalise, query_variants, split_matches, title_matches
+from .release_match import (
+    matches_absolute,
+    normalise,
+    query_variants,
+    split_matches,
+    title_matches,
+)
 from .site_client import SiteClient, SitePool, SiteUnavailable, extract_js_tokens
 
 logger = logging.getLogger(__name__)
@@ -433,8 +439,13 @@ class ExtToScraper:
         limit: int = 25,
         match_title: bool = False,
         cached_only: bool = False,
+        absolute: Optional[int] = None,
     ) -> List[Dict]:
         """Search the site.
+
+        *absolute* is an anime absolute episode number (Sonarr's
+        ``t=tvsearch&imdbid=…&q=<n>``): only releases carrying that number
+        are returned, and an empty answer makes Sonarr retry by title.
 
         With *cached_only* nothing goes over the network: pages come from the
         cache, however stale, and magnets are only filled in from the magnet
@@ -448,6 +459,11 @@ class ExtToScraper:
             query = f"{query} {season}".strip()
             season = episode = None
 
+        if absolute is not None and imdbid:
+            return self._plain_search(
+                "", categories, imdbid, offset, limit, cached_only,
+                keep=lambda title: matches_absolute(title, absolute),
+            )
         if season is None and not (match_title and query and not imdbid):
             return self._plain_search(query, categories, imdbid, offset, limit, cached_only)
         return self._matched_search(
@@ -463,10 +479,18 @@ class ExtToScraper:
         offset: int,
         limit: int,
         cached_only: bool = False,
+        keep=None,
     ) -> List[Dict]:
-        """One query, results passed through as the site ranks them."""
-        start_page = (offset // _RESULTS_PER_PAGE) + 1
-        pages_needed = max(1, -(-limit // _RESULTS_PER_PAGE))
+        """One query, results passed through as the site ranks them.
+
+        With *keep* (a title predicate) the first pages are scanned and
+        *offset*/*limit* apply to the rows it keeps.
+        """
+        if keep is not None:
+            start_page, pages_needed = 1, _MATCHED_MAX_PAGES
+        else:
+            start_page = (offset // _RESULTS_PER_PAGE) + 1
+            pages_needed = max(1, -(-limit // _RESULTS_PER_PAGE))
 
         all_results: List[Dict] = []
         client: Optional[SiteClient] = None
@@ -497,8 +521,11 @@ class ExtToScraper:
 
         all_results = self._filter_categories(all_results, categories)
 
-        local_offset = offset % _RESULTS_PER_PAGE if offset > 0 else 0
-        results = all_results[local_offset: local_offset + limit]
+        if keep is not None:
+            results = [r for r in all_results if keep(r.get("title", ""))][offset: offset + limit]
+        else:
+            local_offset = offset % _RESULTS_PER_PAGE if offset > 0 else 0
+            results = all_results[local_offset: local_offset + limit]
 
         self._add_magnets(results, client, cached_only)
         return results

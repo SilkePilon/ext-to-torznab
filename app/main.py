@@ -7,14 +7,16 @@ so that *arr apps (Sonarr, Lidarr, Radarr, …) can use ext.to as a source.
 Supported functions (t= parameter):
   caps        – Capabilities document
   search      – Free-text search
-  tvsearch    – TV search (q, season, ep, imdbid)
-  movie       – Movie search (q, imdbid)
+  tvsearch    – TV search (q, season, ep, imdbid; q=<n> with imdbid is an
+                anime absolute episode number)
+  movie       – Movie search (q, imdbid; with or without the "tt")
   music       – Music search (q)
   book        – Book search (q)
 """
 
 import hmac
 import logging
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
@@ -189,7 +191,7 @@ def _run_search(**kwargs):
 app = FastAPI(
     title="EXT Torrents Torznab Proxy",
     description="Torznab API proxy that scrapes ext.to via FlareSolverr or Byparr",
-    version="1.5.1",
+    version="1.6.0",
     lifespan=lifespan,
 )
 
@@ -213,6 +215,15 @@ def _parse_cats(cat: Optional[str]) -> list[int]:
         if part.isdigit():
             ids.append(int(part))
     return ids
+
+
+def _normalise_imdbid(value: Optional[str]) -> Optional[str]:
+    """``tt0111161`` from ``tt0111161``, ``0111161`` or ``111161``.
+
+    Radarr sends the ID without its ``tt``; IMDb IDs are at least 7 digits.
+    """
+    digits = re.sub(r"\D", "", value or "")
+    return f"tt{digits.zfill(7)}" if digits else None
 
 
 def _parse_optional_int(value: Optional[str]) -> Optional[int]:
@@ -309,11 +320,12 @@ def torznab_api(
                 search_query, season_num, episode_num = show, q_season, q_episode
                 match_title = True
 
-        # Strip the leading "tt" from imdbid if present for normalisation;
-        # the scraper will add it back
-        clean_imdbid: Optional[str] = None
-        if imdbid:
-            clean_imdbid = imdbid if imdbid.startswith("tt") else f"tt{imdbid}"
+        clean_imdbid = _normalise_imdbid(imdbid)
+
+        # Sonarr's anime search by ID: t=tvsearch&imdbid=…&q=<absolute ep>.
+        absolute: Optional[int] = None
+        if t == "tvsearch" and clean_imdbid and season_num is None and search_query.isdigit():
+            absolute = int(search_query)
 
         try:
             results = _run_search(
@@ -325,6 +337,7 @@ def torznab_api(
                 offset=offset,
                 limit=limit,
                 match_title=match_title,
+                absolute=absolute,
             )
         except SiteUnavailable as exc:
             logger.error("All mirrors unavailable during search: %s", exc)
@@ -335,7 +348,10 @@ def torznab_api(
             xml = build_error_response(900, f"Internal error: {exc}")
             return Response(content=xml, media_type=_XML_CT, status_code=500)
 
-        xml = build_search_response(results, offset=offset, base_url=base_url, apikey=apikey or "")
+        xml = build_search_response(
+            results, offset=offset, base_url=base_url, apikey=apikey or "",
+            imdbid=clean_imdbid or "",
+        )
         return Response(content=xml, media_type=_XML_CT)
 
     # ---- download (grab) ----
