@@ -497,5 +497,38 @@ class FlareSolverrIdleSessionTest(unittest.TestCase):
         client.close()
 
 
+class TorznabImdbAttrTest(unittest.TestCase):
+    def test_imdb_search_results_carry_the_imdb_id(self):
+        import xml.etree.ElementTree as ET
+        from app.torznab import build_search_response
+
+        item = {"title": "Dune Part Two 2024 1080p", "guid": "https://extto.com/x-1/", "size": 1}
+        root = ET.fromstring(build_search_response([item], imdbid="tt15239678"))
+        attrs = {
+            a.get("name"): a.get("value")
+            for a in root.iter("{http://torznab.com/schemas/2015/feed}attr")
+        }
+        self.assertEqual(attrs["imdb"], "15239678")
+        self.assertEqual(attrs["imdbid"], "tt15239678")
+
+    def test_keyword_results_carry_no_imdb_id(self):
+        from app.torznab import build_search_response
+
+        xml = build_search_response([{"title": "x", "guid": "g"}])
+        self.assertNotIn('name="imdb', xml)
+
+
+class ImdbIdNormalisationTest(unittest.TestCase):
+    def test_radarr_and_sonarr_forms(self):
+        from app.main import _normalise_imdbid
+
+        self.assertEqual(_normalise_imdbid("tt0111161"), "tt0111161")
+        self.assertEqual(_normalise_imdbid("0111161"), "tt0111161")  # Radarr: no "tt"
+        self.assertEqual(_normalise_imdbid("111161"), "tt0111161")
+        self.assertEqual(_normalise_imdbid("tt15239678"), "tt15239678")
+        self.assertIsNone(_normalise_imdbid(""))
+        self.assertIsNone(_normalise_imdbid(None))
+
+
 if __name__ == "__main__":
     unittest.main()

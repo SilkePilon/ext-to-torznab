@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.release_match import (  # noqa: E402
     classify,
+    matches_absolute,
     query_variants,
     split_matches,
     split_query,
@@ -236,6 +237,62 @@ class ShowPageSearchTest(unittest.TestCase):
         scraper, _calls = scraper_with_pages({"/browse/": SEARCH_PAGE})
         results = scraper.search("rookie")
         self.assertEqual(len(results), 3)
+
+
+class AbsoluteEpisodeTest(unittest.TestCase):
+    """Sonarr's anime ID search: t=tvsearch&imdbid=…&q=<absolute episode>."""
+
+    def test_common_anime_numbering_matches(self):
+        for title in (
+            "[SubsPlease] One Piece - 1105 (1080p) [ABCD1234].mkv",
+            "One.Piece.E1105.1080p.WEB.x264",
+            "One Piece #1105",
+            "One Piece 1105v2 [720p]",
+            "One Piece EP1105",
+        ):
+            self.assertTrue(matches_absolute(title, 1105), title)
+
+    def test_leading_zeros_match(self):
+        self.assertTrue(matches_absolute("[Group] Frieren - 07 [1080p]", 7))
+
+    def test_other_numbers_do_not_match(self):
+        for title, number in (
+            ("[SubsPlease] One Piece - 1106 (1080p)", 1105),
+            ("[Group] Frieren - 17 [1080p]", 7),
+            ("Frieren 1080p x264", 80),
+            ("Frieren 2023 WEB", 23),
+            ("Frieren S01 1080p", 1),
+        ):
+            self.assertFalse(matches_absolute(title, number), (title, number))
+
+
+class AbsoluteSearchTest(unittest.TestCase):
+    def test_imdb_search_keeps_only_the_absolute_episode(self):
+        scraper = ExtToScraper(SitePool(["https://extto.com"], flaresolverr=None), resolve_magnets="never")
+        client = scraper.pool.active
+        seen = []
+
+        def fake_get(path, params=None):
+            seen.append(params)
+            return table(
+                row("[SubsPlease] One Piece - 1106 (1080p)", 1, 90),
+                row("[SubsPlease] One Piece - 1105 (1080p)", 2, 80),
+                row("One Piece E1105 720p", 3, 10),
+            ), client
+
+        scraper._pool.get = fake_get  # type: ignore[method-assign]
+        results = scraper.search(query="1105", imdbid="tt0388629", absolute=1105)
+        self.assertEqual([r["torrent_id"] for r in results], [2, 3])
+        self.assertEqual(seen[0]["imdb_id"], "tt0388629")
+        self.assertNotIn("q", seen[0])
+
+    def test_no_match_is_an_empty_answer(self):
+        scraper = ExtToScraper(SitePool(["https://extto.com"], flaresolverr=None), resolve_magnets="never")
+        client = scraper.pool.active
+        scraper._pool.get = lambda path, params=None: (  # type: ignore[method-assign]
+            table(row("One Piece - 1106 (1080p)", 1)), client,
+        )
+        self.assertEqual(scraper.search(imdbid="tt0388629", absolute=1105), [])
 
 
 if __name__ == "__main__":

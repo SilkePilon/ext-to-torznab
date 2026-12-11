@@ -248,3 +248,14 @@ def split_query(query: str) -> Tuple[str, Optional[int], Optional[int]]:
     season = m.group("s1") or m.group("s2")
     episode = m.group("e1") or m.group("e2")
     return m.group("show").strip(), int(season), int(episode) if episode else None
+
+
+def matches_absolute(title: str, number: int) -> bool:
+    """Does *title* carry anime absolute episode *number*?
+
+    Anime releases count episodes across seasons: ``Show - 1105 [1080p]``,
+    ``Show E1105``, ``Show #12``, ``Show 12v2``.  The number must stand on its
+    own, so ``1080p``, ``x264`` or a year never match a short episode number.
+    """
+    pattern = rf"(?:^|[\s._\-\[(#]|E|EP)0*{number}(?:v\d)?(?=$|[\s._\-\])])"
+    return re.search(pattern, title, re.IGNORECASE) is not None

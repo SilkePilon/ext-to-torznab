@@ -2,7 +2,7 @@
 # Pinned to Debian 13 (trixie): its OpenSSL 3.5 offers the hybrid post-quantum
 # key exchange X25519MLKEM768 by default on every outgoing TLS connection.
 # Bookworm (OpenSSL 3.0) has no post-quantum TLS, so never fall back to it.
-FROM python:3.12-slim-trixie
+FROM python:3.14-slim-trixie
 
 # ── Working directory ────────────────────────────────────────────────────────
 WORKDIR /app

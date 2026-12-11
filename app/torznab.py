@@ -77,8 +77,14 @@ def build_search_response(
     total: int = 0,
     base_url: str = "",
     apikey: str = "",
+    imdbid: str = "",
 ) -> str:
     """Return a Torznab search RSS 2.0 document as a string.
+
+    *imdbid* (``tt0111161``) is the title every result belongs to, known when
+    the search was made by IMDb ID.  It is emitted as ``imdb`` (digits only,
+    which is what Sonarr and Radarr parse to map a release to a series or
+    movie) and as ``imdbid`` (with the ``tt``, which Prowlarr reads).
 
     *base_url* and *apikey* are used to construct self-referencing
     ``t=download`` URLs for results that don't yet have a magnet link.
@@ -101,6 +107,7 @@ def build_search_response(
     resp_el.set("offset", str(offset))
     resp_el.set("total", str(total or len(results)))
 
+    imdb_digits = imdbid[2:] if imdbid.startswith("tt") else imdbid
     now_rfc = datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S +0000")
 
     for torrent in results:
@@ -170,6 +177,10 @@ def build_search_response(
 
         if magnet:
             _attr("magneturl", magnet)
+
+        if imdb_digits:
+            _attr("imdb", imdb_digits)
+            _attr("imdbid", f"tt{imdb_digits}")
 
         files = torrent.get("files", 1)
         if files:

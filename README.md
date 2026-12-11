@@ -28,7 +28,8 @@ application that supports the Newznab/Torznab API.
 | Full category support | All ext.to categories mapped to Torznab IDs, filtered server-side    |
 | TV search             | Season search returns the show page's complete-season packs; episode search the episode's releases; wrong show / season / episode filtered out |
 | Free-text seasons     | `Show S04`, `Show Season 4 complete` get the same season-pack handling |
-| IMDb search           | `imdbid=tt1234567` passes `imdb_id` directly to ext.to               |
+| IMDb search           | `imdbid=tt1234567` (or Radarr's `1234567`) passes `imdb_id` directly to ext.to; results carry the `imdb` attribute so Sonarr / Radarr map them to the right title |
+| Anime                 | Sonarr's absolute-episode search (`tvsearch&imdbid=…&q=1105`) returns only releases numbered 1105, or nothing so Sonarr retries by title |
 | Adult content toggle  | `INCLUDE_ADULT=false` hides XXX results                              |
 | Optional API key      | Protect the proxy with `API_KEY` environment variable                |
 | Pagination            | Full `offset` / `limit` support                                      |
@@ -170,7 +171,7 @@ same IP; a search page then costs ~1 s.  Solving is the expensive part:
 | --- | --- |
 | Browser that clicks the checkbox straight away | ~6 s |
 | Waiting for the checkbox to pass on its own | never (timeout) |
-| Byparr behind a VPN (see below) | 25-60 s |
+| Byparr before 3.1.0 behind a VPN (see below) | 25-60 s |
 
 Sonarr, Radarr, Lidarr and Prowlarr give up on an indexer request after
 **100 s**, and every timeout or 5xx pushes the indexer into an escalating
@@ -194,33 +195,63 @@ proxy now makes sure a request never has to wait for a solve:
 * **Identical searches share one fetch** (Sonarr and Radarr asking the same
   thing at once, or a retry arriving while the first try is still running).
 
-### Byparr: the 30-60 s solves are an IP lookup, not the challenge
+### Byparr: use 3.1.0 or newer
 
-Byparr's browser looks up its own public IP (`api.ipify.org`, then
-`icanhazip.com`, then `checkip.amazonaws.com`, ~10 s timeout each) before every
-launch.  Behind a VPN that blocks or slows those hosts this alone takes
-25-46 s per request, while the solve itself takes 3-7 s
-([Byparr#416](https://github.com/ThePhaseless/Byparr/issues/416)).  Until
-that is fixed upstream, resolving **all three** hosts to nowhere cuts a solve
-to a few seconds (blocking only the first made it *slower* in that report,
-and the workaround must not be used when Byparr's own `PROXY_SERVER` is set):
+Byparr before 3.1.0 looked up its own public IP (`api.ipify.org`,
+`icanhazip.com`, `checkip.amazonaws.com`) before *every* browser launch;
+behind a VPN that alone took 25-46 s per request while the solve took 3-7 s
+([Byparr#416](https://github.com/ThePhaseless/Byparr/issues/416)).  Since
+3.1.0 the lookup runs once at start-up.  If those hosts are slow or blocked
+on your network, set the browser's timezone and language yourself (use the
+VPN exit's), and a failed lookup no longer matters:
 
 ```yaml
   byparr:
     image: ghcr.io/thephaseless/byparr:latest
-    extra_hosts:
-      - "api.ipify.org:127.0.0.1"
-      - "icanhazip.com:127.0.0.1"
-      - "checkip.amazonaws.com:127.0.0.1"
     environment:
-      - TZ=Europe/Amsterdam   # the VPN exit's timezone: the lookup normally sets it
+      - BROWSER_TIMEZONE=Europe/Amsterdam
+      - BROWSER_LOCALE=nl-NL
 ```
+
+The old `extra_hosts` workaround (pointing those three hosts at `127.0.0.1`)
+is no longer needed; drop it.
 
 ### FlareSolverr
 
-Use a current release (Turnstile handling landed in 3.5.0).  Keep
-`FLARESOLVERR_TABS_TILL_VERIFY=0` – see the table above.  On slow hardware
-FlareSolverr's own `BROWSER_WAIT_TIMEOUT=3` avoids re-solve loops.
+Use 3.5.2 or newer (checked December 2026; Turnstile handling landed in
+3.5.0).  Keep `FLARESOLVERR_TABS_TILL_VERIFY=0` – see the table above.  On
+slow hardware FlareSolverr's own `BROWSER_WAIT_TIMEOUT=3` avoids re-solve
+loops.
+
+### Choosing a solver (measured December 2026)
+
+One run per solver against `extto.com`, fresh container each, no VPN, amd64
+(32 cores).  "Proxy search" is this proxy end to end: first search pays for the
+solve, the second runs on the imported `cf_clearance` over plain HTTP.
+
+| | FlareSolverr 3.5.2 | Byparr 3.1.1 | [TRAWL](https://github.com/germondai/trawl) 2.0.0 |
+| --- | --- | --- | --- |
+| Image size | 1.1 GB | 3.6 GB | 3.5 GB |
+| Cold solve (3 search pages) | 11.5-11.7 s | 6.6-8.4 s | 10.5 s, then 0.7-0.9 s from its own clearance cache |
+| Proxy: first search / second search | 12.0 s / 1.1 s | 7.1 s / 1.0 s | 4.8 s / 1.1 s |
+| Memory idle | **39 MiB** | 183 MiB | 399 MiB |
+| Memory peak | 816 MiB | 1.2 GiB | 1.7 GiB |
+| Memory after the work | **131 MiB** | 196 MiB | 924 MiB |
+| Detected as | `flaresolverr` | `byparr` | `flaresolverr` (sessions + POST work) |
+
+All three passed ext.to's Turnstile checkbox every time, and their cookies
+worked for the proxy's plain requests.  Because the proxy solves once and then
+reuses the cookie, the solve only costs time once per clearance, and the
+background keeper usually pays it.  Memory while idle matters more, so
+**FlareSolverr stays the default**.  Byparr solves fastest when you want the
+first search after a clearance expires to be quicker.  TRAWL's fast repeats
+come from caching clearances, which this proxy already does, and it holds
+~0.4-0.9 GiB.
+
+TRAWL needs `--shm-size=1g` and `SESSION_CACHE_DRIVER=memory` (its default
+expects Redis).  Byparr opens its port only after downloading a GeoIP
+database from GitHub: usually ~7 s, but one start in this test took 9.5 min.
+Give it a TCP readiness probe rather than a fixed `depends_on` delay.
 
 ---
 
